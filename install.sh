@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# SaveMiMi v2.3.3 — Universal Linux One-Line Installer
+# SaveMiMi v2.4.3 — Universal Linux One-Line Installer
 # ==============================================================================
 # Usage:
-#   curl -fsSL https://savemimi.vercel.app/install.sh | bash
+#   curl -fsSL https://www.savemimi.workers.dev/install.sh | bash
 #   or:
-#   wget -qO- https://savemimi.vercel.app/install.sh | bash
+#   wget -qO- https://www.savemimi.workers.dev/install.sh | bash
 # ==============================================================================
 
 set -euo pipefail
 
 APP_NAME="SaveMiMi"
 APP_EXEC="savemimi"
-DEFAULT_VERSION="2.3.3"
+DEFAULT_VERSION="2.4.3.0"
 REPO="anticipara/SaveMimi"
 
 # Auto-detect the latest release from GitHub (falls back to DEFAULT_VERSION if offline/rate-limited)
@@ -28,6 +28,19 @@ else
     VERSION="${DEFAULT_VERSION}"
 fi
 BASE_URL="https://github.com/${REPO}/releases/download/v${VERSION}"
+CHECKSUMS_URL="${BASE_URL}/SHA256SUMS"
+
+# Detect a source checkout early so the banner and desktop entry report the
+# locally built version instead of an older public release tag.
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" 2>/dev/null && pwd || echo "")"
+fi
+if [ -n "${SCRIPT_DIR}" ] && { [ -f "${SCRIPT_DIR}/dist/app/SaveMiMi" ] || [ -f "${SCRIPT_DIR}/dist/savemimi" ] || [ -f "${SCRIPT_DIR}/dist/SaveMiMi-${DEFAULT_VERSION}-x86_64.AppImage" ]; }; then
+    VERSION="${DEFAULT_VERSION}"
+    BASE_URL="https://github.com/${REPO}/releases/download/v${VERSION}"
+    CHECKSUMS_URL="${BASE_URL}/SHA256SUMS"
+fi
 
 # ANSI Colors
 RED='\033[0;31m'
@@ -58,10 +71,12 @@ fi
 # 2. Check Uninstall Flag
 if [ "${1:-}" = "--uninstall" ] || [ "${1:-}" = "uninstall" ]; then
     echo -e "${YELLOW}Uninstalling SaveMiMi...${NC}"
+    rm -rf /usr/local/lib/savemimi ~/.local/lib/savemimi
     rm -f /usr/local/bin/SaveMiMi /usr/local/bin/savemimi \
           ~/.local/bin/SaveMiMi ~/.local/bin/savemimi \
           /usr/share/applications/savemimi.desktop \
           ~/.local/share/applications/savemimi.desktop \
+          ~/.config/autostart/savemimi.desktop \
           /usr/share/icons/hicolor/256x256/apps/savemimi.png \
           ~/.local/share/icons/hicolor/256x256/apps/savemimi.png
     update-desktop-database ~/.local/share/applications/ 2>/dev/null || true
@@ -92,59 +107,91 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Optional integrity check: verify downloads against the release SHA256SUMS.
+CHECKSUM_FILE="${TMP_DIR}/SHA256SUMS"
+if command -v curl &>/dev/null; then
+    curl -fsSL -o "${CHECKSUM_FILE}" "${CHECKSUMS_URL}" 2>/dev/null || true
+elif command -v wget &>/dev/null; then
+    wget -q -O "${CHECKSUM_FILE}" "${CHECKSUMS_URL}" 2>/dev/null || true
+fi
+verify_download() {
+    # $1 = downloaded file, $2 = published asset name
+    [ -f "$1" ] || return 1
+    [ -s "${CHECKSUM_FILE}" ] || return 0
+    command -v sha256sum &>/dev/null || return 0
+    local expected actual
+    expected="$(grep -E "  ${2}$" "${CHECKSUM_FILE}" | awk '{print $1}' | head -n1)"
+    [ -n "${expected}" ] || return 0
+    actual="$(sha256sum "$1" | awk '{print $1}')"
+    if [ "${expected}" = "${actual}" ]; then
+        echo "  Checksum verified: ${2}"
+        return 0
+    fi
+    echo -e "${RED}  Checksum mismatch for ${2}; discarding download.${NC}"
+    rm -f "$1"
+    return 1
+}
+
 echo -e "${CYAN}--> Fetching SaveMiMi v${VERSION} for Linux...${NC}"
 
-# Check if local files exist (if running from source checkout)
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo "")"
+# Local package paths (used when running from a source checkout)
 LOCAL_PKG="${SCRIPT_DIR}/dist/SaveMiMi-${VERSION}-x86_64.AppImage"
 LOCAL_ICON="${SCRIPT_DIR}/linux/Assets/savemimi.png"
 
-if [ -f "${LOCAL_PKG}" ]; then
+if [ -n "${SCRIPT_DIR}" ] && [ -f "${LOCAL_PKG}" ]; then
     echo "  Installing from local AppImage build..."
     cp "${LOCAL_PKG}" "${APP_DIR}/SaveMiMi.AppImage"
     chmod +x "${APP_DIR}/SaveMiMi.AppImage"
     ln -sf "${APP_DIR}/SaveMiMi.AppImage" "${BIN_DIR}/SaveMiMi"
     ln -sf "${APP_DIR}/SaveMiMi.AppImage" "${BIN_DIR}/savemimi"
-elif [ -f "${SCRIPT_DIR}/dist/app/SaveMiMi" ]; then
+elif [ -n "${SCRIPT_DIR}" ] && [ -f "${SCRIPT_DIR}/dist/app/SaveMiMi" ]; then
     echo "  Installing from local published application..."
     cp -r "${SCRIPT_DIR}/dist/app/"* "${APP_DIR}/"
     chmod +x "${APP_DIR}/SaveMiMi"
     ln -sf "${APP_DIR}/SaveMiMi" "${BIN_DIR}/SaveMiMi"
     ln -sf "${APP_DIR}/SaveMiMi" "${BIN_DIR}/savemimi"
-elif [ -f "${SCRIPT_DIR}/dist/savemimi" ]; then
+elif [ -n "${SCRIPT_DIR}" ] && [ -f "${SCRIPT_DIR}/dist/savemimi" ]; then
     echo "  Installing local CLI executable..."
     cp "${SCRIPT_DIR}/dist/savemimi" "${BIN_DIR}/savemimi"
     chmod +x "${BIN_DIR}/savemimi"
 else
-    # 1. Try downloading AppImage
+    # 1. Check if AppImage is available in the release
     DOWNLOAD_URL="${BASE_URL}/SaveMiMi-${VERSION}-x86_64.AppImage"
-    echo "  Downloading from: ${DOWNLOAD_URL}"
     TMP_PKG="${TMP_DIR}/SaveMiMi.AppImage"
+    HAS_APPIMAGE=false
 
     if command -v curl &>/dev/null; then
-        curl -fSL --progress-bar -o "${TMP_PKG}" "${DOWNLOAD_URL}" || true
+        if curl -fsIL "${DOWNLOAD_URL}" &>/dev/null; then
+            HAS_APPIMAGE=true
+            echo "  Downloading SaveMiMi AppImage package..."
+            curl -fSL --progress-bar -o "${TMP_PKG}" "${DOWNLOAD_URL}" || HAS_APPIMAGE=false
+        fi
     elif command -v wget &>/dev/null; then
-        wget -q --show-progress -O "${TMP_PKG}" "${DOWNLOAD_URL}" || true
+        if wget --spider -q "${DOWNLOAD_URL}" &>/dev/null; then
+            HAS_APPIMAGE=true
+            echo "  Downloading SaveMiMi AppImage package..."
+            wget -q --show-progress -O "${TMP_PKG}" "${DOWNLOAD_URL}" || HAS_APPIMAGE=false
+        fi
     fi
 
-    if [ -f "${TMP_PKG}" ] && [ -s "${TMP_PKG}" ]; then
+    if [ "${HAS_APPIMAGE}" = true ] && [ -f "${TMP_PKG}" ] && [ -s "${TMP_PKG}" ] && verify_download "${TMP_PKG}" "SaveMiMi-${VERSION}-x86_64.AppImage"; then
         mv -f "${TMP_PKG}" "${APP_DIR}/SaveMiMi.AppImage"
         chmod 755 "${APP_DIR}/SaveMiMi.AppImage"
         ln -sf "${APP_DIR}/SaveMiMi.AppImage" "${BIN_DIR}/SaveMiMi"
         ln -sf "${APP_DIR}/SaveMiMi.AppImage" "${BIN_DIR}/savemimi"
     fi
 
-    # 2. Fallback to standalone savemimi binary if AppImage is not attached
+    # 2. Standalone SaveMiMi acceleration engine binary
     if [ ! -x "${BIN_DIR}/SaveMiMi" ] && [ ! -x "${BIN_DIR}/savemimi" ]; then
         DOWNLOAD_URL="${BASE_URL}/savemimi"
-        echo "  Trying standalone binary: ${DOWNLOAD_URL}"
         TMP_BIN="${TMP_DIR}/savemimi"
+        echo "  Downloading SaveMiMi acceleration engine..."
         if command -v curl &>/dev/null; then
-            curl -fSL --progress-bar -o "${TMP_BIN}" "${DOWNLOAD_URL}" || true
+            curl -fSL --progress-bar -o "${TMP_BIN}" "${DOWNLOAD_URL}" 2>/dev/null || true
         elif command -v wget &>/dev/null; then
-            wget -q --show-progress -O "${TMP_BIN}" "${DOWNLOAD_URL}" || true
+            wget -q --show-progress -O "${TMP_BIN}" "${DOWNLOAD_URL}" 2>/dev/null || true
         fi
-        if [ -f "${TMP_BIN}" ] && [ -s "${TMP_BIN}" ]; then
+        if [ -f "${TMP_BIN}" ] && [ -s "${TMP_BIN}" ] && verify_download "${TMP_BIN}" "savemimi"; then
             mv -f "${TMP_BIN}" "${APP_DIR}/savemimi"
             chmod 755 "${APP_DIR}/savemimi"
             ln -sf "${APP_DIR}/savemimi" "${BIN_DIR}/SaveMiMi"
@@ -155,14 +202,14 @@ else
     # 3. Fallback to Debian package (.deb)
     if [ ! -x "${BIN_DIR}/SaveMiMi" ] && [ ! -x "${BIN_DIR}/savemimi" ]; then
         DOWNLOAD_URL="${BASE_URL}/savemimi_${VERSION}_amd64.deb"
-        echo "  Trying Debian package: ${DOWNLOAD_URL}"
+        echo "  Downloading Debian package..."
         TMP_DEB="${TMP_DIR}/savemimi.deb"
         if command -v curl &>/dev/null; then
-            curl -fSL --progress-bar -o "${TMP_DEB}" "${DOWNLOAD_URL}" || true
+            curl -fSL --progress-bar -o "${TMP_DEB}" "${DOWNLOAD_URL}" 2>/dev/null || true
         elif command -v wget &>/dev/null; then
-            wget -q --show-progress -O "${TMP_DEB}" "${DOWNLOAD_URL}" || true
+            wget -q --show-progress -O "${TMP_DEB}" "${DOWNLOAD_URL}" 2>/dev/null || true
         fi
-        if [ -f "${TMP_DEB}" ] && [ -s "${TMP_DEB}" ]; then
+        if [ -f "${TMP_DEB}" ] && [ -s "${TMP_DEB}" ] && verify_download "${TMP_DEB}" "savemimi_${VERSION}_amd64.deb"; then
             if [ "$EUID" -eq 0 ] && command -v dpkg &>/dev/null; then
                 dpkg -i "${TMP_DEB}" || apt-get install -f -y || true
             else
@@ -202,7 +249,7 @@ cat <<EOF > "${DESKTOP_DIR}/savemimi.desktop"
 [Desktop Entry]
 Name=SaveMiMi
 GenericName=Download Manager
-Comment=SaveMiMi v2.3.3 High-Speed Acceleration Engine
+Comment=SaveMiMi v${VERSION} High-Speed Acceleration Engine
 Exec="${BIN_DIR}/SaveMiMi" %U
 Icon=savemimi
 Terminal=false
