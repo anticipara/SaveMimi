@@ -24,7 +24,7 @@
 
 ---
 
-## SaveMiMi v2.3
+## SaveMiMi v2.4.3
 
 SaveMiMi is a high-performance **download manager for Windows** designed to make better use of the bandwidth available from your connection and the download server.
 
@@ -33,7 +33,7 @@ At its core is **MiMiFlow**, SaveMiMi's adaptive download acceleration system. I
 SaveMiMi supports direct file downloads such as software installers, archives, ISO images, media files, and other downloadable files over supported HTTP/HTTPS servers.
 
 <p align="center">
-  <img src="Screenshot.png" alt="SaveMiMi v2.3 download manager interface for Windows" width="850">
+  <img src="Screenshot%20(296).png" alt="SaveMiMi v2.3 download manager interface for Windows" width="850">
 </p>
 
 ## ✨ Features
